@@ -1,22 +1,14 @@
-# Homebrew の formula（**下書き**。brew はここを読まない）。
-#
-# 公開するときは、MR-TABATA/homebrew-tap の Formula/mrlint.rb に置く。
-# そうすると `brew install mr-tabata/tap/mrlint` で入る。
-#
-# 未確認（公開前に、本人の「公開して」のあとで確かめる）:
-#   ・url のタグ（v0.1.0）が、まだ無い。リポジトリ MR-TABATA/MrLint も、まだ無い。
-#   ・sha256 は、タグを打ったあと、`curl -sL <url> | shasum -a 256` で出して、書き換える。
-#   ・`brew install --build-from-source` と `brew test` は、まだ通していない。
+# Homebrew の formula。正本は MR-TABATA/homebrew-tap の Formula/mrlint.rb（このファイルは、その写し）。
 #
 # MrCodeReview・MrDiff の formula は、ビルド済みバイナリを入れる形だが、
 # これは**ソースからビルドする**（署名・公証が要らず、配布用のビルドも置かなくて済むため）。
 # Rust は、brew が、ビルドのときだけ入れる。
-# 版を上げるたびに、url / sha256 の 2 行を書き換える。
+# 版を上げるたびに、url / sha256 の 2 行を書き換える（sha256 は、タグの tarball を `shasum -a 256` で）。
 class Mrlint < Formula
   desc "Run linters on your uncommitted diff and report only the lines you changed"
   homepage "https://github.com/MR-TABATA/MrLint"
   url "https://github.com/MR-TABATA/MrLint/archive/refs/tags/v0.1.0.tar.gz"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000" # TODO: タグを打ったあとに、本物に
+  sha256 "163e11b8885f1b627739a8aaba388086a8504a761d4d91de32826a24dc795018"
   license "MIT"
   head "https://github.com/MR-TABATA/MrLint.git", branch: "main"
 

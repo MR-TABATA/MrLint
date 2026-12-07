@@ -1,94 +1,98 @@
 # MrLint
 
-作業ツリーの未コミットの変更に linter を走らせて、**変更した行への指摘だけ**を出す CLI です。linter の指摘を、自動修正（`--fix`）で直すこともできます。LLM は使いません。
+**English** | [日本語](README.ja.md)
 
-**状態: 開発中・未公開（0.1.0）。** 配布物はまだありません。
+A CLI that runs linters on the uncommitted changes in your working tree and reports **only the findings on lines you changed**. It can also apply each linter's own auto-fix (`--fix`). No LLM is involved.
 
-## 守備範囲
+**Status: 0.1.0 (first public release).** Tested on macOS.
 
-1. **LLM を使いません。** 結果は決定的で、毎回同じです。
-2. **MrLint 自身は、外部に何も送りません。** 呼び出す各 linter（ESLint のプラグインなど）が通信するかは、未確認です。
-3. **指摘と、機械的な修正だけです。** 指摘は変更した行だけ、修正は linter 自身の自動修正（`--fix`）だけです。ESLint と Clippy は、リポジトリ内のコードを実行するので、**許可なしでは実行しません**。書き換えは退避して、`fix --undo` で戻せます。
+## Scope
 
-**範囲の外**: 文章の規約や設計書との照合、LLM による修正は、扱いません（MrCodeReview の仕事です）。機械的に書ける規約は、`linters.json`（正規表現）で足せます。
+1. **No LLM.** Results are deterministic: the same input gives the same output.
+2. **MrLint itself sends nothing anywhere.** Whether the linters it calls (for example ESLint plugins) use the network has not been checked.
+3. **Findings and mechanical fixes only.** Findings are limited to the lines you changed; fixes are limited to each linter's own auto-fix (`--fix`). ESLint and Clippy execute code from the repository, so they **do not run without your permission**. Every rewrite is backed up first and can be reverted with `fix --undo`.
 
-## 何をするか
+**Out of scope:** checking prose conventions or design documents, and LLM-based fixes. (That is the job of MrCodeReview.) Conventions that can be written mechanically can be added with `linters.json` (regular expressions).
 
-- 対象は、作業ツリーの `HEAD` との差分です（ステージ済み・未ステージ・未追跡）。コミット済みの範囲は見ません。
-- 組み込みの linter は、ESLint・Ruff・Clippy・SwiftLint・ShellCheck です。**linter 自体は同梱しません。** 入っているものだけを呼び、入っていなければ、理由と入れ方を出します。
-- 変更していない行への指摘は、出しません（件数だけ記録します）。
-- 結果は、端末に出します。`--json` なら JSON で出します。端末が無くても動くので、ほかのツールから呼べます。何も保存せず、何も通知しません。
-- MrLint 自身は、ネットワークに接続しません（通信するクレートに依存していません）。ただし、呼び出す各 linter が通信するかは、未確認です。
+## What it does
 
-## 動作環境
+- It looks at the diff of your working tree against `HEAD` (staged, unstaged and untracked files). Already-committed ranges are not examined.
+- Built-in linters: ESLint, Ruff, Clippy, SwiftLint and ShellCheck. **The linters themselves are not bundled.** MrLint calls the ones that are installed and, for the others, tells you why they were skipped and how to install them.
+- Findings on lines you did not change are not shown (they are only counted).
+- Results go to the terminal, or to JSON with `--json`. It works without a terminal, so other tools can call it. `run` stores nothing and sends no notifications.
+- MrLint itself never connects to the network (it depends on no networking crate). Whether the linters it calls do is unverified.
 
-- macOS（開発と確認は macOS）。`git` が必要です。
-- ビルドには Rust が要ります。開発ビルド・release ビルドとも、手元で動くことを確認しています（Linux は未確認）。
+## Requirements
 
-## インストール
+- macOS (developed and tested on macOS). `git` is required.
+- Building needs Rust. Both debug and release builds have been verified locally. Linux is untested.
+
+> **Output language:** the messages MrLint prints (and `--help`) are currently in Japanese. In the JSON output (`--json`) the field names and the status values (`ran` / `skipped` / `failed`) are English; the free-text `reason` and `notes` are Japanese.
+
+## Install
 
 ```
-brew install mr-tabata/tap/mrlint     # Homebrew（ソースからビルドします。Rust は brew が入れます）
-cargo install --git https://github.com/MR-TABATA/MrLint   # Rust が入っている人向け
+brew install mr-tabata/tap/mrlint     # Homebrew (builds from source; Homebrew installs Rust for the build)
+cargo install --git https://github.com/MR-TABATA/MrLint   # if you already have Rust
 ```
 
-formula は `packaging/mrlint.rb` にもあります（公開している正本は、`MR-TABATA/homebrew-tap` の `Formula/mrlint.rb` です）。ソースから手元でビルドするには、次のようにします。
+The formula is also kept in `packaging/mrlint.rb` (the published one is `Formula/mrlint.rb` in `MR-TABATA/homebrew-tap`). To build locally from source:
 
 ```
 cargo build --release
 ./target/release/mrlint --help
 ```
 
-## 使い方
+## Usage
 
 ```
-mrlint run [-C <repo>] [--json]       差分に linter を走らせる
-mrlint fix [-C <repo>] [--json]       linter 自身の自動修正を、変更したファイルに適用する
-mrlint fix --undo [-C <repo>]         最後の fix を元に戻す
-mrlint trust [-C <repo>]              コードを動かす linter の許可を出す
-mrlint trust --status [--json]        許可の状態を見る（質問しない）
-mrlint trust --revoke                 許可を取り消す
+mrlint run [-C <repo>] [--json]       run linters on the diff
+mrlint fix [-C <repo>] [--json]       apply each linter's own auto-fix to the changed files
+mrlint fix --undo [-C <repo>]         revert the latest fix
+mrlint trust [-C <repo>]              grant permission to linters that execute repository code
+mrlint trust --status [--json]        show the permission state (asks nothing)
+mrlint trust --revoke                 revoke the permission
 ```
 
 ### `run`
 
-走らせた linter ごとに、`ran`（走った）・`skipped`（走らせなかった。理由つき）・`failed`（失敗した。理由つき）を出します。入っていない・許可が無い・失敗した linter があっても、ほかは走らせます。
+For each linter it reports `ran`, `skipped` (not run, with a reason) or `failed` (with a reason). A linter that is missing, not permitted or failing does not stop the others.
 
-終了コード:
+Exit codes:
 
-- `0`: 完了です（**指摘があっても 0 です**）。差分に linter が見るファイルが無いときも 0 です。
-- `2`: 実行できませんでした。Git のリポジトリでない、設定が壊れている、または、対象のファイルがあるのに linter が 1 つも走らなかった（未許可・未インストール・失敗）場合です。
+- `0`: completed (**including when there are findings**). Also `0` when the diff has no files any linter reads.
+- `2`: could not run. Not a Git repository, a broken configuration, or there were target files but no linter ran at all (not permitted, not installed, or failed).
 
-重大度（high・medium・low）は、linter の出力をこちらで写像した値です。**終了コードの判定には使いません。**
+The severities (high / medium / low) are MrLint's own mapping of each linter's output. **They are never used to decide the exit code.**
 
 ### `fix`
 
-- 対象は ESLint・Ruff・SwiftLint だけです。Clippy と ShellCheck は対象外です。
-- Ruff は、**安全な修正だけ**を適用します（`--unsafe-fixes` は付けません）。
-- **許可の対象の設定ファイルは、書き換えません。**
-- `--fix` はファイル全体を直すので、あなたが変更していない行も書き換わることがあります。書き換える前に、**元の内容を退避**し、変更していない行にかかった書き換えは、行数と元の行番号で報告します。
-- 直したあと、もう一度検査して、**直せなかった指摘**を出します。
-- **`fix` で書き換わった行は、以後、あなたの変更の行として扱われます**（作業ツリーが `HEAD` と違う行になるため）。そのため、`fix` のあとの検査で、もとからあった問題が、新しい指摘として出ることがあります（例: 行末の空白を取った行にあった、変数名の指摘）。`fix` が問題を増やしたのではありません。どの行が書き換わったかは、`fix` の注意の表示で分かります。
-- 退避を作れないファイルがあれば、書き換えを始める前に止まります。linter が異常終了しても、書き換わったファイルは退避され、`--undo` で戻せます。
+- Supported linters: ESLint, Ruff and SwiftLint. Clippy and ShellCheck are not supported.
+- Ruff applies **safe fixes only** (`--unsafe-fixes` is never passed).
+- **Configuration files covered by the permission are never rewritten.**
+- `--fix` rewrites whole files, so it can change lines you did not touch. Before rewriting, MrLint **backs up the original content**, and it reports edits outside your changes with the number of lines and their original line numbers.
+- After fixing, it checks again and shows the **findings that could not be fixed**.
+- **Lines rewritten by `fix` count as your changes from then on** (they now differ from `HEAD`). So a check after `fix` can show a problem that was already there as a new finding (for example, a naming finding on a line where trailing whitespace was removed). `fix` did not create the problem. The notices printed by `fix` tell you which lines were rewritten.
+- If a backup cannot be made for some file, it stops before rewriting anything. If a linter exits abnormally, the files it rewrote are still backed up and can be restored with `--undo`.
 
-`fix --undo` は、**直近 5 回分**の `fix` を、新しい順に戻します（実行するたびに 1 回分ずつ戻り、さらに前の分が何回残っているかを出します）。6 回以上前の分は、消えます。fix のあとに自分で編集したファイルは、上書きせず、理由を出して残します（その回より前の分は、残ったままです）。**同じファイルに、`fix` の間であなたが編集を入れると、そのファイルは、前の回の `fix` の前までは遡れません**（遡ると、あなたの編集が消えるためです）。たとえば、1 回目の `fix` のあとで `index.js` に行を足し、2 回目の `fix` をしたなら、2 回続けて `--undo` しても、`index.js` は、1 回目の前には戻りません（ほかのファイルは戻ります）。終了コードは、すべて戻した（または戻すものが無い）で `0`、戻せなかったファイルがあれば `1` です。`fix` 自体は、完了で `0`、実行できなかったとき（自動修正できるファイルがあるのに linter が 1 つも走らなかった場合を含む）は `2` です。
+`fix --undo` reverts the **last 5 runs** of `fix`, newest first (each invocation reverts one run and tells you how many earlier runs remain). Runs older than the last 5 are discarded. A file you edited after a `fix` is never overwritten; it is left in place with a reason (earlier runs stay available). **If you edit the same file between two `fix` runs, that file cannot be reverted past the earlier run** (doing so would erase your edit). For example: after the first `fix` you add a line to `index.js` and run `fix` again; running `--undo` twice will not take `index.js` back to its state before the first `fix` (other files are restored). Exit code of `--undo`: `0` when everything was restored (or there was nothing to restore), `1` when some file could not be restored. Exit code of `fix` itself: `0` on completion, `2` when it could not run (including when there were fixable files but no linter ran at all).
 
-### 許可（`trust`）
+### Permission (`trust`)
 
-ESLint は設定ファイル（JavaScript）を、Clippy は `build.rs` やマクロを実行します。つまり、**リポジトリ内のコードを動かします。** そのため、この 2 つは、リポジトリごとに、あなたが許可するまで走らせません。
+ESLint executes its configuration file (JavaScript) and Clippy executes `build.rs` and macros. That is, **they run code from the repository.** For that reason these two do not run until you grant permission for that repository.
 
-- 許可は、そのリポジトリの設定ファイルの**内容のハッシュ**を記録します。設定ファイルが変わると、許可は取り消された扱いになります（黙って捨てず、理由を出します）。
-- ハッシュは、今回の差分には依存せず、リポジトリ全体の設定ファイル（ワークスペースの別メンバーの `build.rs`、cargo の設定が `include` で読み込む別ファイルを含む）から作ります。`Cargo.lock` は、**追跡されているものだけ**です（追跡されていないものは、cargo が自分で作るので、対象にしません）。
-- 許可を出せるのは、端末の `mrlint trust` だけです。リポジトリの中のファイルでは、許可できません。端末が無いときは、`--yes` が要ります。
-- **確かめられないこと**（許可は、コードが安全だという保証ではありません）:
-  - ESLint の設定が `import` / `require` する別のファイル、`node_modules` などの依存。
-  - Clippy の proc-macro のコード、リポジトリの外にある path 依存。
-  - リポジトリの外にある cargo の設定（親フォルダ・`$CARGO_HOME`、`include` でリポジトリの外を指すもの）。
-- `trust --status` の終了コード: `0` = 対象なし・許可済み、`1` = 未許可・変更あり、`2` = 記録（または設定ファイル）を読めない。
+- The permission records a **content hash** of the repository's configuration files. If a configuration file changes, the permission is treated as revoked (and the reason is shown rather than silently dropped).
+- The hash does not depend on the current diff. It is built from the configuration files of the whole repository, including `build.rs` of other workspace members and any files pulled in by a cargo config's `include`. `Cargo.lock` counts **only when it is tracked by Git** (an untracked one is generated by cargo itself, so it is not covered).
+- Only `mrlint trust` in a terminal can grant permission; a file inside the repository cannot. Without a terminal, `--yes` is required.
+- **What it cannot verify** (the permission is not a guarantee that the code is safe):
+  - Files that an ESLint config `import`s / `require`s, and dependencies such as `node_modules`.
+  - Clippy proc-macro code, and path dependencies outside the repository.
+  - cargo configuration outside the repository (parent folders, `$CARGO_HOME`, or an `include` that points outside the repository).
+- Exit codes of `trust --status`: `0` = nothing to permit or permitted, `1` = not permitted or changed, `2` = the record (or a configuration file) cannot be read.
 
-## ほかの linter を足す（`linters.json`）
+## Adding other linters (`linters.json`)
 
-個人のデータ置き場の `linters.json` に書きます（SARIF か正規表現で出力を読みます）。
+Write them in `linters.json` in your personal data folder (output is read as SARIF or with a regular expression).
 
 ```json
 {
@@ -104,27 +108,28 @@ ESLint は設定ファイル（JavaScript）を、Clippy は `build.rs` やマ�
 }
 ```
 
-- コマンドは、引数の配列で、シェルは通しません。差分のファイル名が末尾に足されます。
-- **リポジトリの中の `.mrlint/linters.json` は、読みません**（リポジトリ側にコマンドを書かれて、実行されるのを防ぐため）。置かれていたら、読まなかったことを知らせます。
-- 設定の間違いは、項目名つきのエラーで、終了コード 2 になります。
+- The command is an argument array; no shell is involved. The changed file names are appended at the end.
+- **`.mrlint/linters.json` inside a repository is never read** (so that a repository cannot make you run commands it wrote). If one is present, MrLint tells you it was not read.
+- A mistake in the configuration is an error that names the field, with exit code 2.
 
-## データ置き場
+## Data folder
 
-- `MRLINT_DATA_DIR` があればそこ、無ければ `~/Library/Application Support/com.hitoshi.mrlint/` です（**暫定**）。
-- 許可の記録（`trust.json`）、`linters.json`、`fix` の退避（`undo/`）が入ります。
-- 現行の MrCodeReview の置き場とは、別です。
+- `MRLINT_DATA_DIR` if set, otherwise `~/Library/Application Support/com.hitoshi.mrlint/` (**provisional**).
+- It holds the permission record (`trust.json`), `linters.json` and the `fix` backups (`undo/`).
+- It is separate from MrCodeReview's data folder.
 
-## 制限
+## Limitations
 
-- 所要時間（合成した 2 万ファイル・Ruff だけ・release ビルド・2026-12-07）: 変更なし 0.2 秒、変更 5 ファイル 0.3 秒、変更 2,000 ファイル（指摘なし）0.8 秒。指摘が出る場合は、1 つの linter が見るのは先頭 200 ファイルまでで（超えると注を出します）、2.2 秒。同じ状況の `fix` は 4.2 秒。実際のコードや、ほかの linter での時間は、測っていません。
-- SwiftLint の `fix`（`lint --fix`）は、終了コード 0 だけを正常として扱います。直せない違反が残っても 0 でした（実測。公式文書には、この記載がありません）。2 は、検査（`lint`）で error の違反があるときの終了コードで、`run` では正常として扱います。
-- 通信を拒否した環境でも、Ruff・SwiftLint・ShellCheck・Clippy は動きました（通信が要らないことの確認で、通信を試みないことの証明ではありません）。ESLint のプラグインなどは、確かめていません。
-- 自動修正できない指摘は、自動では直りません（Clippy・ShellCheck、各 linter の自動修正できない規則）。
+- Timing (synthetic repository of 20,000 files, Ruff only, release build, 2026-12-07): no changes 0.2 s; 5 changed files 0.3 s; 2,000 changed files with no findings 0.8 s. When findings are reported, each linter looks at only the first 200 files (a notice is shown when there are more), and it took 2.2 s; `fix` in the same situation took 4.2 s. Times with real code or other linters have not been measured.
+- For SwiftLint, `fix` (`lint --fix`) treats only exit code 0 as success. It exited 0 even when unfixable violations remained (measured; the official documentation does not say). Exit code 2 is what `lint` (checking) returns when there are error-level violations, and `run` treats it as normal.
+- Ruff, SwiftLint, ShellCheck and Clippy still worked with the network blocked (this shows they do not need the network, not that they never try). ESLint plugins and similar were not checked.
+- Findings that have no automatic fix are not fixed (Clippy and ShellCheck, and rules a linter cannot auto-fix).
+- The messages MrLint prints are in Japanese only for now.
 
-## 出自
+## Origin
 
-旧 MrCodeReview（MIT・GitHub: MR-TABATA/MrCodeReview）にあったリンター連携の、再実装です。
+A reimplementation of the linter integration that was in the earlier MrCodeReview (MIT, GitHub: MR-TABATA/MrCodeReview).
 
-## ライセンス
+## License
 
 MIT
