@@ -181,7 +181,7 @@ impl Tool {
         }
     }
 
-    fn installed(self, root: &Path) -> bool {
+    pub(crate) fn installed(self, root: &Path) -> bool {
         match self {
             Tool::Eslint => root.join("node_modules/.bin/eslint").is_file(),
             Tool::Ruff => on_path("ruff").is_some(),
@@ -192,7 +192,7 @@ impl Tool {
     }
 
     /// 入っていないときに、画面に出す入れ方。
-    fn install_hint(self) -> &'static str {
+    pub(crate) fn install_hint(self) -> &'static str {
         match self {
             Tool::Eslint => "このプロジェクトで `npm install` する（`package.json` に ESLint が無ければ、`npm install --save-dev eslint`）",
             Tool::Ruff => "`brew install ruff`",
@@ -493,13 +493,13 @@ pub fn to_findings_titled(title: &str, mut issues: Vec<Issue>, changed: &Changed
 
 // ── 実行 ──────────────────────────────────────────────────────────────────────────
 
-struct Exec {
-    stdout: String,
-    stderr: String,
-    code: Option<i32>,
+pub(crate) struct Exec {
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+    pub(crate) code: Option<i32>,
 }
 
-fn exec(inv: &Invocation, timeout: Duration) -> Result<Exec, String> {
+pub(crate) fn exec(inv: &Invocation, timeout: Duration) -> Result<Exec, String> {
     let child = proc::spawn(
         Command::new(&inv.program)
             .args(&inv.args)

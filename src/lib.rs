@@ -7,6 +7,7 @@
 
 pub mod diff;
 pub mod finding;
+pub mod fix;
 pub mod lint;
 pub mod linters;
 pub mod proc;

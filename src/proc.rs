@@ -58,6 +58,16 @@ pub fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
     cmd.env("PATH", augmented_path()).spawn()
 }
 
+/// プロセスが生きているか（`kill -0`）。終了して、まだ回収されていないもの（ゾンビ）は、止まったものと見なす。
+fn is_alive(pid: u32) -> bool {
+    let alive = Command::new("kill").args(["-0", &pid.to_string()]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    if !alive {
+        return false;
+    }
+    // `ps` の状態が Z（ゾンビ）なら、実質止まっている
+    Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().map(|o| !String::from_utf8_lossy(&o.stdout).trim().starts_with('Z')).unwrap_or(true)
+}
+
 /// 子プロセスの終了を待って出力を集める。`timeout` を過ぎたら、プロセスグループごと強制終了する。
 /// `child` は、`spawn` で起動したもの。
 pub fn wait_with_timeout(child: Child, timeout: Duration) -> Result<Output, Wait> {
@@ -72,7 +82,14 @@ pub fn wait_with_timeout(child: Child, timeout: Duration) -> Result<Output, Wait
             // グループ全体（負の PID）。孫が出力のパイプを握ったまま残るのを防ぐ
             let _ = Command::new("kill").args(["-9", "--", &format!("-{pid}")]).status();
             let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
-            Err(Wait::Timeout)
+            // 止められたか確かめる（止められていないのに、「時間切れ」とだけ返すと、裏で動き続けるのに気づけない）
+            for _ in 0..20 {
+                if !is_alive(pid) {
+                    return Err(Wait::Timeout);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(Wait::Io(format!("時間切れで止めようとしましたが、プロセス {pid} が止まりません（裏で動き続けている可能性があります）")))
         }
     }
 }

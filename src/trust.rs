@@ -39,7 +39,7 @@ pub enum State {
     Untrusted,
     /// 許可したあとで、設定ファイルの内容が変わった。
     Changed,
-    /// 記録ファイルを読めない（許可は無いものとして扱う）。
+    /// 記録ファイル、または許可の対象の設定ファイルを読めない（許可は無いものとして扱う。理由に、どちらかを書く）。
     Unreadable(String),
 }
 
@@ -78,8 +78,14 @@ fn save(dir: &Path, s: &Store) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{} を作れません: {e}", dir.display()))?;
     let tmp = dir.join(format!("{FILE}.tmp"));
     let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, text).map_err(|e| format!("{} に書けません: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &p).map_err(|e| format!("{} に書けません: {e}", p.display()))
+    std::fs::write(&tmp, text).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp); // 書きかけを残さない
+        format!("{} に書けません: {e}", tmp.display())
+    })?;
+    std::fs::rename(&tmp, &p).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{} に書けません: {e}", p.display())
+    })
 }
 
 // ── ハッシュの対象 ────────────────────────────────────────────────────────────────
@@ -114,11 +120,14 @@ fn matches_name(rel: &str, name: &str) -> bool {
     }
 }
 
+/// ツールごとの、ハッシュする設定ファイル。`covered` の結果。**呼び出し側が 1 回だけ取り、使い回す**（リポジトリ全体のファイル一覧は、大きなリポジトリでは重い）。
+pub type Covered = BTreeMap<&'static str, BTreeSet<String>>;
+
 /// 許可の対象になる、このリポジトリのコード実行型のツールと、ハッシュする設定ファイルの一覧。
 /// **差分には依存しない**。追跡中のファイルと未追跡のファイル（`.gitignore` の外）を、全部見る。
-pub fn covered(root: &Path) -> Result<BTreeMap<&'static str, BTreeSet<String>>, String> {
+pub fn covered(root: &Path) -> Result<Covered, String> {
     let tools: Vec<Tool> = Tool::ALL.into_iter().filter(|t| t.runs_repo_code() && t.applies(root)).collect();
-    let mut out: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
+    let mut out: Covered = BTreeMap::new();
     if tools.is_empty() {
         return Ok(out);
     }
@@ -136,14 +145,18 @@ pub fn covered(root: &Path) -> Result<BTreeMap<&'static str, BTreeSet<String>>, 
 
 /// 許可の対象の内容のハッシュ。対象が無ければ `None`。読めないファイルがあれば、エラー（許可は出さない）。
 pub fn fingerprint(root: &Path) -> Result<Option<String>, String> {
-    let cov = covered(root)?;
+    fingerprint_with(root, &covered(root)?)
+}
+
+/// `fingerprint`。`covered` の結果を、使い回す版。
+pub fn fingerprint_with(root: &Path, cov: &Covered) -> Result<Option<String>, String> {
     if cov.is_empty() {
         return Ok(None);
     }
     let mut h = Sha256::new();
     h.update(HASH_TAG.as_bytes());
     h.update(b"\n");
-    for (tool, paths) in &cov {
+    for (tool, paths) in cov {
         h.update(format!("tool:{tool}\n").as_bytes());
         for rel in paths {
             let bytes = std::fs::read(root.join(rel)).map_err(|e| format!("{rel} を読めません: {e}"))?;
@@ -156,10 +169,19 @@ pub fn fingerprint(root: &Path) -> Result<Option<String>, String> {
 // ── 状態・許可・取り消し ──────────────────────────────────────────────────────────
 
 pub fn status(dir: &Path, repo: &str, root: &Path) -> State {
-    let fp = match fingerprint(root) {
+    match covered(root) {
+        Ok(cov) => status_with(dir, repo, root, &cov),
+        Err(e) => State::Unreadable(format!("許可の対象の設定ファイルを調べられません: {e}")),
+    }
+}
+
+/// `status`。`covered` の結果を、使い回す版。
+pub fn status_with(dir: &Path, repo: &str, root: &Path, cov: &Covered) -> State {
+    let fp = match fingerprint_with(root, cov) {
         Ok(Some(fp)) => fp,
         Ok(None) => return State::NoTarget,
-        Err(e) => return State::Unreadable(e),
+        // 許可の記録ではなく、**許可の対象の設定ファイル**が読めない（記録の破損と取り違えないよう、理由に書く）
+        Err(e) => return State::Unreadable(format!("許可の対象の設定ファイルを読めません: {e}")),
     };
     match load(dir) {
         Err(e) => State::Unreadable(e),

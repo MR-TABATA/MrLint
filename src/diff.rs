@@ -42,6 +42,7 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
         .args(["-c", "core.quotepath=false", "-c", "core.fsmonitor=false"])
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_LITERAL_PATHSPECS", "1") // `*` や `[` を含む名前を、パターンとして読まない
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("git を起動できません: {e}"))?;
@@ -68,9 +69,11 @@ pub fn split_diff(diff: &str) -> Vec<(String, String)> {
             if let Some(c) = cur.take() {
                 out.push(c);
             }
-            // `diff --git a/X b/X`。パスに空白があっても、最後の " b/" で切れば足りる。
-            let path = line.trim_end().rsplit_once(" b/").map(|(_, p)| p.to_string()).unwrap_or_else(|| line.trim_end().to_string());
-            cur = Some((path, String::new()));
+            cur = Some((header_path(line.trim_end()), String::new()));
+        }
+        // 名前の変更は、見出し行より、この行のほうが確か（`a/old b/new` の切れ目は、空白を含む名前で決められない）
+        if let (Some((path, _)), Some(to)) = (cur.as_mut(), line.trim_end().strip_prefix("rename to ")) {
+            *path = to.to_string();
         }
         if let Some((_, text)) = cur.as_mut() {
             text.push_str(line);
@@ -80,6 +83,22 @@ pub fn split_diff(diff: &str) -> Vec<(String, String)> {
         out.push(c);
     }
     out
+}
+
+/// `diff --git a/X b/X` の見出し行から、新しい側のパスを取る。
+/// 名前の変更が無ければ、前後で同じパス（`a/` と `b/` の後ろが同じ）なので、「前半と後半が一致する」切れ目を探す
+/// （フォルダ名に ` b/` を含んでいても、取り違えない）。見つからなければ（名前の変更など）、最後の ` b/` で切る。
+fn header_path(header: &str) -> String {
+    let rest = header.strip_prefix("diff --git ").unwrap_or(header);
+    for (i, _) in rest.match_indices(" b/") {
+        let (left, right) = (&rest[..i], &rest[i + 3..]);
+        if let Some(l) = left.strip_prefix("a/") {
+            if l == right {
+                return right.to_string();
+            }
+        }
+    }
+    rest.rsplit_once(" b/").map(|(_, p)| p.to_string()).unwrap_or_else(|| rest.to_string())
 }
 
 /// 新規ファイルの内容を、全体が追加された行の差分（`git diff` と同じ形式）にする。`git` を起動しない。
@@ -149,14 +168,57 @@ pub fn take_worktree_filtered(repo: &Path, keep: &dyn Fn(&str) -> bool) -> Resul
     } else {
         git(root, &["hash-object", "-t", "tree", "/dev/null"])?.trim().to_string()
     };
-    let tracked = git(root, &["diff", &base, "--no-color", "--no-ext-diff", "--no-textconv", "-U0"])?;
+    // 先に、変更したファイルの名前だけ取り、linter が見るものに絞ってから、中身の差分を取る
+    // （大きな生成ファイルやロックファイルの差分を、読まないため）。名前の変更は、元の名前もあわせて渡す（変更行だけの差分にするため）
+    let names = git(root, &["diff", &base, "--name-status", "-z", "--no-color", "--no-ext-diff"])?;
     let mut unhandled = 0usize;
-    let mut chunks = split_diff(&tracked);
-    chunks.retain(|(p, _)| {
-        let k = keep(p);
-        unhandled += usize::from(!k);
-        k
-    });
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    let mut toks = names.split('\0').filter(|s| !s.is_empty());
+    while let Some(status) = toks.next() {
+        match status.chars().next() {
+            Some('D') => {
+                toks.next(); // 消されたファイルは、linter にかけない
+            }
+            Some('R') | Some('C') => {
+                let (old, new) = (toks.next(), toks.next());
+                if let (Some(old), Some(new)) = (old, new) {
+                    if keep(new) {
+                        groups.push(vec![old.to_string(), new.to_string()]);
+                    } else {
+                        unhandled += 1;
+                    }
+                }
+            }
+            _ => {
+                if let Some(p) = toks.next() {
+                    if keep(p) {
+                        groups.push(vec![p.to_string()]);
+                    } else {
+                        unhandled += 1;
+                    }
+                }
+            }
+        }
+    }
+    let mut chunks: Vec<(String, String)> = Vec::new();
+    let mut batch: Vec<String> = Vec::new();
+    let flush = |batch: &mut Vec<String>, chunks: &mut Vec<(String, String)>| -> Result<(), String> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let mut args: Vec<&str> = vec!["diff", &base, "--no-color", "--no-ext-diff", "--no-textconv", "-U0", "--"];
+        args.extend(batch.iter().map(String::as_str));
+        chunks.extend(split_diff(&git(root, &args)?));
+        batch.clear();
+        Ok(())
+    };
+    for g in groups {
+        if batch.len() + g.len() > 200 {
+            flush(&mut batch, &mut chunks)?; // 引数が長くなりすぎないよう、組ごとに分けて取る
+        }
+        batch.extend(g);
+    }
+    flush(&mut batch, &mut chunks)?;
     let mut excluded: Vec<Excluded> = Vec::new();
     let untracked = git(root, &["ls-files", "-z", "--others", "--exclude-standard"])?;
     for rel in untracked.split('\0').filter(|s| !s.is_empty()) {
@@ -172,10 +234,19 @@ pub fn take_worktree_filtered(repo: &Path, keep: &dyn Fn(&str) -> bool) -> Resul
     }
     let mut files = Vec::new();
     for (path, text) in chunks {
-        // 消されたファイル・リンクは、リンターにかけない（存在しないファイルを渡して、失敗させない）
+        // 消されたファイルは、リンターにかけない（存在しないファイルを渡して、失敗させない）。
+        // リンクなど、通常のファイルでないものや、状態を読めないものは、理由を残す（「指摘なし」に見えないように）
         match std::fs::symlink_metadata(root.join(&path)) {
             Ok(m) if m.is_file() => {}
-            _ => continue,
+            Ok(_) => {
+                excluded.push(Excluded { path, reason: "通常のファイルではない（リンクなど）".into() });
+                continue;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                excluded.push(Excluded { path, reason: format!("状態を読めない（{e}）") });
+                continue;
+            }
         }
         if text.len() > MAX_FILE_BYTES {
             excluded.push(Excluded { path, reason: format!("差分が 1 ファイルの上限を超えた（{} バイト > {MAX_FILE_BYTES}）", text.len()) });
@@ -323,6 +394,73 @@ pub(crate) mod tests {
         assert_eq!(paths(&s), ["a.py", "new.py"]);
         assert_eq!(s.unhandled, 2, "png と json は、数だけ残す");
         assert!(s.excluded.is_empty(), "読んでいないので、上限の理由も出ない: {:?}", s.excluded);
+    }
+
+    #[test]
+    fn a_folder_name_containing_space_b_slash_does_not_confuse_the_path() {
+        let r = Repo::new("spaceb");
+        r.write("docs b/x.py", "x = 1\n");
+        r.write("x.py", "y = 1\n"); // 取り違えると、こちらの差分になる
+        r.commit_all("init");
+        r.write("docs b/x.py", "x = 2\n");
+        let s = take_worktree(&r.0).unwrap();
+        assert_eq!(paths(&s), ["docs b/x.py"]);
+        assert!(s.files[0].text.contains("+x = 2"));
+        assert_eq!(header_path("diff --git a/docs b/x.py b/docs b/x.py"), "docs b/x.py");
+        assert_eq!(header_path("diff --git a/old.rs b/new.rs"), "new.rs", "名前の変更は、最後の ` b/` で切る");
+    }
+
+    #[test]
+    fn a_renamed_and_edited_file_keeps_only_its_changed_lines() {
+        let r = Repo::new("rename");
+        r.write("old.py", "a = 1\nb = 2\nc = 3\nd = 4\ne = 5\nf = 6\n");
+        r.commit_all("init");
+        r.git(&["mv", "old.py", "new.py"]);
+        r.write("new.py", "a = 1\nb = 2\nc = 3\nd = 4\ne = 5\nf = 9\n");
+        let s = take_worktree(&r.0).unwrap();
+        assert_eq!(paths(&s), ["new.py"]);
+        let t = &s.files[0].text;
+        assert!(t.contains("+f = 9") && !t.contains("+a = 1"), "元の名前もあわせて渡すので、変更行だけの差分になる: {t}");
+    }
+
+    #[test]
+    fn a_non_file_in_the_diff_is_excluded_with_a_reason_and_a_deleted_one_is_silently_left_out() {
+        let r = Repo::new("nonfile");
+        r.write("a.py", "x = 1\n");
+        r.write("gone.py", "x = 1\n");
+        r.commit_all("init");
+        fs::remove_file(r.0.join("a.py")).unwrap();
+        std::os::unix::fs::symlink("gone.py", r.0.join("a.py")).unwrap(); // 通常のファイルが、リンクに変わった
+        fs::remove_file(r.0.join("gone.py")).unwrap();
+        let s = take_worktree(&r.0).unwrap();
+        assert!(s.files.is_empty());
+        assert!(s.excluded.iter().any(|e| e.path == "a.py" && e.reason.contains("通常のファイルではない")), "{:?}", s.excluded);
+        assert!(!s.excluded.iter().any(|e| e.path == "gone.py"), "消されたファイルは、除外の理由にも出さない");
+    }
+
+    #[test]
+    fn a_big_tracked_file_nobody_reads_is_not_diffed() {
+        let r = Repo::new("bigtracked");
+        r.write("a.py", "x = 1\n");
+        r.write("lock.json", &"{\"k\": 1}\n".repeat(50_000));
+        r.commit_all("init");
+        r.write("a.py", "x = 2\n");
+        r.write("lock.json", &"{\"k\": 2}\n".repeat(50_000));
+        let s = take_worktree_filtered(&r.0, &|p| p.ends_with(".py")).unwrap();
+        assert_eq!(paths(&s), ["a.py"]);
+        assert_eq!(s.unhandled, 1);
+        assert!(s.excluded.is_empty(), "差分を取っていないので、上限の理由も出ない: {:?}", s.excluded);
+    }
+
+    #[test]
+    fn a_name_with_glob_characters_is_taken_literally() {
+        let r = Repo::new("glob");
+        r.write("a[1].py", "x = 1\n");
+        r.write("a1.py", "y = 1\n");
+        r.commit_all("init");
+        r.write("a[1].py", "x = 2\n");
+        let s = take_worktree(&r.0).unwrap();
+        assert_eq!(paths(&s), ["a[1].py"]);
     }
 
     #[test]
