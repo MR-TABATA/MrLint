@@ -234,7 +234,7 @@ impl Env {
 }
 
 #[test]
-fn fix_counts_ruff_exit_1_and_swiftlint_exit_2_as_ran_and_other_codes_as_failed() {
+fn fix_counts_ruff_exit_1_as_ran_and_swiftlint_exit_2_and_other_codes_as_failed() {
     let e = Env::new("fix-codes");
     let bin = e.repo.parent().unwrap().join("bin");
     e.write("a.py", "import os\nx = 1\n");
@@ -242,9 +242,9 @@ fn fix_counts_ruff_exit_1_and_swiftlint_exit_2_as_ran_and_other_codes_as_failed(
     e.commit_all();
     e.write("a.py", "import os\nx = 2\n");
     e.write("a.swift", "let x = 2  \n");
-    // Ruff は 1（直せない指摘が残った）、SwiftLint は 2。どちらも「走った」
+    // Ruff は 1（直せない指摘が残った）、SwiftLint は 0（`lint --fix` は、直せない違反が残っても 0。実測）。どちらも「走った」
     fake_fixer(&bin.join("ruff"), "/^import os$/d", 1);
-    fake_fixer(&bin.join("swiftlint"), "s/ *$//", 2);
+    fake_fixer(&bin.join("swiftlint"), "s/ *$//", 0);
     let (code, out, err) = e.run_with_bin(&["fix", "--json"], &bin);
     assert_eq!(code, 0, "{err}\n{out}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -265,6 +265,17 @@ fn fix_counts_ruff_exit_1_and_swiftlint_exit_2_as_ran_and_other_codes_as_failed(
     assert_eq!(v["fix"]["undo_saved"], true, "異常終了でも、書き換わったファイルは戻せる");
     assert_eq!(e.run_with_bin(&["fix", "--undo"], &bin).0, 0);
     assert_eq!(std::fs::read_to_string(e.repo.join("a.py")).unwrap(), "import os\nx = 2\n");
+
+    // SwiftLint の 2 は、`fix` では出ない（実測）。出たら、想定外なので、失敗として理由を残す（Ruff の 1 は、走った）
+    fake_fixer(&bin.join("ruff"), "/^import os$/d", 1);
+    fake_fixer(&bin.join("swiftlint"), "s/ *$//", 2);
+    let (code, out, err) = e.run_with_bin(&["fix", "--json"], &bin);
+    assert_eq!(code, 0, "Ruff は走ったので、全体は失敗にしない: {err}\n{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let find = |id: &str| v["fix"]["tools"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap().clone();
+    assert_eq!(find("lint-ruff")["status"], "ran");
+    assert_eq!(find("lint-swiftlint")["status"], "failed", "{out}");
+    assert!(find("lint-swiftlint")["reason"].is_string());
 }
 
 #[test]
@@ -350,4 +361,29 @@ fn fix_exits_2_when_the_check_after_it_fails_but_says_the_files_were_rewritten_a
     let (code, out, _) = e.run(&["fix", "--undo"]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(std::fs::read_to_string(e.repo.join("a.js")).unwrap(), "var a = 9;\nvar b = 2;\n");
+}
+
+// ── MCR のレビュー「テストの抜け ④」への対応 ───────────────────────────────────────
+
+#[test]
+fn undo_says_it_cannot_go_further_back_while_a_file_of_this_round_is_left_and_does_not_say_to_run_it_again() {
+    let e = Env::new("undo-blocked");
+    fix_project(&e);
+    assert_eq!(e.run(&["trust", "--yes"]).0, 0);
+    assert_eq!(e.run(&["fix"]).0, 0); // 1 回目: a.js
+    e.write("b.js", "var c = 3;\n"); // 新しい未追跡のファイル
+    assert_eq!(e.run(&["fix"]).0, 0); // 2 回目: b.js
+    assert_eq!(std::fs::read_to_string(e.repo.join("b.js")).unwrap(), "let c = 3;\n");
+    e.write("b.js", "let mine = 1;\n"); // 2 回目のあとに、自分で編集
+    let (code, out, _) = e.run(&["fix", "--undo"]);
+    assert_eq!(code, 1, "戻せなかったファイルがある: {out}");
+    assert!(out.contains("前の回に進めません"), "{out}");
+    assert!(!out.contains("もう一度 mrlint fix --undo"), "同じ結果を繰り返すだけの案内を出している: {out}");
+    assert_eq!(std::fs::read_to_string(e.repo.join("b.js")).unwrap(), "let mine = 1;\n", "編集を上書きしていない");
+    // 編集を元に戻せば、その回が片付き、前の回へ進める（案内は、「もう一度」に変わる）
+    e.write("b.js", "let c = 3;\n");
+    let (code, out, _) = e.run(&["fix", "--undo"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("戻しました: b.js"), "{out}");
+    assert!(out.contains("さらに前の fix が 1 回分、戻せます（もう一度 mrlint fix --undo）"), "{out}");
 }

@@ -125,7 +125,8 @@ fn fix_invocation(tool: Tool, root: &Path, files: &[String]) -> Result<Invocatio
 /// SwiftLint: 0 と 2（直せない違反が残った）。**SwiftLint の終了コードの意味は、公式文書では未確認**（実物で確かめる）。
 fn ok_codes(tool: Tool) -> &'static [i32] {
     match tool {
-        Tool::Swiftlint => &[0, 2],
+        // SwiftLint の `lint --fix` は、直せない違反が残っても 0（実測・2026-12-07）。2 は、`lint`（検査）で error の違反があるときの終了コード
+        Tool::Swiftlint => &[0],
         _ => &[0, 1],
     }
 }
@@ -609,7 +610,7 @@ mod tests {
         assert!(fix_invocation(Tool::Clippy, root, &files).is_err() && fix_invocation(Tool::Shellcheck, root, &files).is_err());
         assert_eq!(ok_codes(Tool::Eslint), [0, 1]);
         assert_eq!(ok_codes(Tool::Ruff), [0, 1]);
-        assert_eq!(ok_codes(Tool::Swiftlint), [0, 2], "SwiftLint の終了コードの意味は、公式文書では未確認");
+        assert_eq!(ok_codes(Tool::Swiftlint), [0], "`lint --fix` は、直せない違反が残っても 0（実測）。2 は `lint`（検査）の終了コードで、fix では出ない");
     }
 
     // ── 何回分かの積み（新しい順に戻る）─────────────────────────────────────────────

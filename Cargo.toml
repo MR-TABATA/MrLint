@@ -19,6 +19,7 @@ serde_json = "1"
 regex = "1"
 sha2 = "0.10"
 clap = { version = "4", features = ["derive"] }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 
 # 新しいリンカ（ld-27106・macOS 27.2）と Rust 1.89 の組み合わせで、release のマクロ部品（proc-macro の dylib）が壊れて、
 # リリースのビルドが止まる（`mis-aligned LINKEDIT string pool`）。ビルド用の部品（build script・proc-macro）だけ、strip しない。

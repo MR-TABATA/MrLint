@@ -236,7 +236,7 @@ fn trust_cmd(repo: PathBuf, status: bool, revoke: bool, yes: bool, json: bool) -
     for (tool, files) in &covered {
         eprintln!("  {tool}: {}", files.join(", "));
     }
-    eprintln!("許可は、上の設定ファイルの内容が変わると取り消されます。ただし、次は確かめられません（コードが安全だという保証ではありません）:\n  ・ESLint の設定が import / require する別のファイル、node_modules などの依存\n  ・Clippy の proc-macro のコード、リポジトリの外にある path 依存");
+    eprintln!("許可は、上の設定ファイルの内容が変わると取り消されます。ただし、次は確かめられません（コードが安全だという保証ではありません）:\n  ・ESLint の設定が import / require する別のファイル、node_modules などの依存\n  ・Clippy の proc-macro のコード、リポジトリの外にある path 依存、リポジトリの外にある cargo の設定（親フォルダ・$CARGO_HOME）");
     if state == State::Changed {
         eprintln!("（以前に許可しましたが、設定ファイルの内容が変わっています）");
     }
