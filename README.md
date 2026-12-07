@@ -27,14 +27,12 @@
 
 ## インストール
 
-**まだ公開していません**（リポジトリも、タグもありません）。公開後は、次の形にする予定です。
-
 ```
 brew install mr-tabata/tap/mrlint     # Homebrew（ソースからビルドします。Rust は brew が入れます）
 cargo install --git https://github.com/MR-TABATA/MrLint   # Rust が入っている人向け
 ```
 
-formula の下書きは `packaging/mrlint.rb` にあります（`brew install` は、まだ通していません）。公開前に、手元で試すには、次のようにします。
+formula は `packaging/mrlint.rb` にもあります（公開している正本は、`MR-TABATA/homebrew-tap` の `Formula/mrlint.rb` です）。ソースから手元でビルドするには、次のようにします。
 
 ```
 cargo build --release
