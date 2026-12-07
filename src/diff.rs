@@ -492,4 +492,33 @@ pub(crate) mod tests {
         assert!(n.contains("@@ -0,0 +1,2 @@") && n.contains("+a\n+b\n") && n.contains("No newline"));
         assert!(new_file_diff("b.bin", &[0, 1, 2], true).contains("Binary files"));
     }
+
+    // ── MCR のレビュー「テストの抜け ③」への対応: 200 件ごとのまとまりの境目 ─────────────
+
+    #[test]
+    fn no_file_is_lost_at_the_batch_boundary_and_deleted_files_never_appear() {
+        for n in [199usize, 200, 201, 250] {
+            let r = Repo::new(&format!("batch-{n}"));
+            for i in 0..n {
+                r.write(&format!("f{i}.py"), &format!("value_{i} = {i}\n"));
+            }
+            r.commit_all("init");
+            for i in 0..n {
+                r.write(&format!("f{i}.py"), &format!("value_{i} = {i}\nextra_{i} = 1\n"));
+            }
+            std::fs::remove_file(r.0.join("f1.py")).unwrap(); // 削除
+            r.git(&["mv", "f0.py", "g0.py"]); // 名前変更（f0 の変更ごと）
+            let s = take_worktree(&r.0).unwrap();
+            let got: std::collections::BTreeSet<&str> = s.files.iter().map(|f| f.path.as_str()).collect();
+            let mut want: std::collections::BTreeSet<String> = (2..n).map(|i| format!("f{i}.py")).collect();
+            want.insert("g0.py".into());
+            let want: std::collections::BTreeSet<&str> = want.iter().map(|s| s.as_str()).collect();
+            assert_eq!(got.len(), want.len(), "n={n}: 件数が合わない");
+            assert_eq!(got, want, "n={n}");
+            assert!(!got.contains("f1.py") && !got.contains("f0.py"), "n={n}: 削除・名前変更前のパスが出ている");
+            assert!(s.excluded.iter().all(|e| e.path != "f1.py"), "n={n}: 削除したファイルが、除外理由に出ている");
+            let g0 = s.files.iter().find(|f| f.path == "g0.py").unwrap();
+            assert!(g0.text.contains("+extra_0 = 1"), "n={n}: {}", g0.text);
+        }
+    }
 }

@@ -301,7 +301,9 @@ fn fix_cmd(repo: PathBuf, undo: bool, json: bool) -> ExitCode {
                     for c in &u.conflicts {
                         println!("戻していません: {}（{}）", c.file, c.reason);
                     }
-                    if u.older > 0 {
+                    if u.older > 0 && u.blocked {
+                        println!("さらに前の fix が {} 回分ありますが、この回で戻せなかったファイルが残っている間は、前の回に進めません", u.older);
+                    } else if u.older > 0 {
                         println!("さらに前の fix が {} 回分、戻せます（もう一度 mrlint fix --undo）", u.older);
                     }
                 }

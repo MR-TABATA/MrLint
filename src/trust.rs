@@ -364,4 +364,35 @@ mod tests {
         assert_eq!(State::Changed.exit_code(), 1);
         assert_eq!(State::Unreadable("x".into()).exit_code(), 2);
     }
+
+    // ── MCR のレビュー「テストの抜け ③」への対応 ───────────────────────────────────────
+
+    #[test]
+    fn an_unreadable_config_file_is_unreadable_not_trusted() {
+        use std::os::unix::fs::PermissionsExt;
+        let r = eslint_repo("t-unreadable-cfg");
+        let d = scratch("unreadable-cfg");
+        grant_now(&d, &r);
+        assert_eq!(status(&d, &repo_str(&r), &r.0), State::Trusted);
+        let cfg = r.0.join("eslint.config.js");
+        std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let s = status(&d, &repo_str(&r), &r.0);
+        std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o644)).unwrap();
+        match s {
+            State::Unreadable(why) => assert!(why.contains("設定ファイルを読めません"), "{why}"),
+            other => panic!("読めない設定ファイルがあるのに、{other:?}（許可のまま ESLint が走ってしまう）"),
+        }
+        assert_eq!(State::Unreadable("x".into()).exit_code(), 2);
+    }
+
+    #[test]
+    fn a_failed_save_returns_an_error_and_leaves_no_temp_file() {
+        let d = scratch("save-fails");
+        std::fs::create_dir(d.join(FILE)).unwrap(); // 置き換え先が、ディレクトリ → rename が失敗する
+        let store = Store::default();
+        let e = save(&d, &store).expect_err("置き換えに失敗したのに、成功した");
+        assert!(!e.is_empty());
+        assert!(!d.join(format!("{FILE}.tmp")).exists(), "書きかけが残っている");
+        assert!(d.join(FILE).is_dir(), "もとのものは、触っていない");
+    }
 }

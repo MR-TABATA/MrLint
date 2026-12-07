@@ -74,20 +74,29 @@ fn gen_dir(dir: &Path, n: u32) -> PathBuf {
 }
 
 /// 退避の回の番号（古い順）。記録（`manifest.json`）のあるものだけ。
-fn generations(dir: &Path) -> Vec<u32> {
-    let mut v: Vec<u32> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()).filter(|n| gen_dir(dir, *n).join("manifest.json").is_file()))
-        .collect();
+/// 置き場が無いのは「退避なし」。**読めない**（権限など）のは、エラー（「退避なし」と取り違えない）。
+fn generations(dir: &Path) -> Result<Vec<u32>, String> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("退避の置き場を読めません（{}）: {e}", dir.display())),
+    };
+    let mut v: Vec<u32> = Vec::new();
+    for entry in rd {
+        let entry = entry.map_err(|e| format!("退避の置き場を読めません（{}）: {e}", dir.display()))?;
+        if let Some(n) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) {
+            if gen_dir(dir, n).join("manifest.json").is_file() {
+                v.push(n);
+            }
+        }
+    }
     v.sort_unstable();
-    v
+    Ok(v)
 }
 
 /// 古い回を消して、`keep` 回分にする。消した回数を返す。
 fn prune(dir: &Path, keep: usize) -> usize {
-    let gens = generations(dir);
+    let Ok(gens) = generations(dir) else { return 0 }; // 確定の直後に、同じ置き場を読めている。読めなければ、消さないだけ
     let drop = gens.len().saturating_sub(keep);
     for n in gens.iter().take(drop) {
         let _ = std::fs::remove_dir_all(gen_dir(dir, *n));
@@ -276,7 +285,7 @@ pub fn run_fix(snap: &Snapshot, data: &Path, limits: &LintLimits, trusted: bool,
     let stuck = |what: String| format!("{what}。ファイルは書き換え済みです。元の内容は {} にあります", staging.display());
     std::fs::write(staging.join("manifest.json"), serde_json::to_string_pretty(&manifest).map_err(|e| stuck(e.to_string()))?).map_err(|e| stuck(format!("退避の記録を書けません: {e}")))?;
     std::fs::create_dir_all(&dir).map_err(|e| stuck(format!("退避の置き場を作れません: {e}")))?;
-    let next = generations(&dir).last().copied().unwrap_or(0) + 1;
+    let next = generations(&dir).map_err(stuck)?.last().copied().unwrap_or(0) + 1;
     std::fs::rename(&staging, gen_dir(&dir, next)).map_err(|e| stuck(format!("退避を確定できません: {e}")))?;
     rep.undo_saved = true;
     let dropped = prune(&dir, MAX_UNDO);
@@ -296,14 +305,16 @@ pub struct Conflict {
 pub struct UndoReport {
     pub restored: Vec<String>,
     pub conflicts: Vec<Conflict>,
-    /// このあとも戻せる、さらに前の fix の回数。
+    /// さらに前の fix の回数。
     pub older: usize,
+    /// この回に、戻せなかったファイルが残っている。残っている間は、前の回に進めない。
+    pub blocked: bool,
 }
 
 /// 最後の fix を、元に戻す（繰り返すと、さらに前の fix を、新しい順に戻す）。退避が無ければ `None`。fix のあとに編集したファイルは、上書きせず、`conflicts` に理由を残す。
 pub fn undo(data: &Path, repo: &str, root: &Path) -> Result<Option<UndoReport>, String> {
     let base = undo_dir(data, repo);
-    let gens = generations(&base);
+    let gens = generations(&base)?;
     let Some(latest) = gens.last().copied() else { return Ok(None) };
     let dir = gen_dir(&base, latest);
     let text = std::fs::read_to_string(dir.join("manifest.json")).map_err(|e| format!("退避の記録を読めません（{}）: {e}", dir.display()))?;
@@ -343,6 +354,7 @@ pub fn undo(data: &Path, repo: &str, root: &Path) -> Result<Option<UndoReport>, 
             let _ = std::fs::remove_dir(&base); // 退避が、もう無い
         }
     } else {
+        rep.blocked = true;
         m.files = left; // 戻せなかったものだけ、残す
         std::fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?).map_err(|e| format!("退避の記録を更新できません: {e}"))?;
     }
@@ -469,7 +481,7 @@ mod tests {
         let d = scratch("tamper");
         run_fix(&snap(&r), &d, &LintLimits::default(), true, &protected(&r)).unwrap();
         let base = undo_dir(&d, &r.0.to_string_lossy());
-        let dir = gen_dir(&base, generations(&base).last().copied().unwrap());
+        let dir = gen_dir(&base, generations(&base).unwrap().last().copied().unwrap());
         let m = std::fs::read_to_string(dir.join("manifest.json")).unwrap().replace("\"a.js\"", "\"../evil.js\"");
         std::fs::write(dir.join("manifest.json"), m).unwrap();
         let e = undo(&d, &r.0.to_string_lossy(), &r.0).unwrap_err();
@@ -641,8 +653,9 @@ mod tests {
         r.write("a.js", "const mine = 1;\n"); // 最新の fix のあとに、編集
         let u = undo(&d, &repo, &r.0).unwrap().unwrap();
         assert_eq!((u.restored.len(), u.conflicts.len(), u.older), (0, 1, 1), "{u:?}");
+        assert!(u.blocked, "戻せない回がある間は、前の回に進めない（画面でも、そう案内する）");
         assert_eq!(read(&r, "a.js"), "const mine = 1;\n", "上書きしていない");
-        assert_eq!(generations(&undo_dir(&d, &repo)).len(), 2, "どの回も、消えていない");
+        assert_eq!(generations(&undo_dir(&d, &repo)).unwrap().len(), 2, "どの回も、消えていない");
     }
 
     #[test]
@@ -657,7 +670,7 @@ mod tests {
             last = run_fix(&snap(&r), &d, &LintLimits::default(), true, &protected(&r)).unwrap();
             assert!(last.undo_saved, "{i}: {:?}", last.notes);
         }
-        assert_eq!(generations(&undo_dir(&d, &repo)).len(), MAX_UNDO);
+        assert_eq!(generations(&undo_dir(&d, &repo)).unwrap().len(), MAX_UNDO);
         assert!(last.notes.iter().any(|n| n.contains("古い fix の退避")), "{:?}", last.notes);
         let mut n = 0;
         while undo(&d, &repo, &r.0).unwrap().is_some() {
@@ -676,7 +689,75 @@ mod tests {
         std::fs::create_dir_all(d.join("not-a-number")).unwrap();
         std::fs::create_dir_all(d.join("000099")).unwrap(); // 記録の無い回は、数えない
         assert_eq!(prune(&d, 5), 2);
-        assert_eq!(generations(&d), [3, 4, 5, 6, 7]);
+        assert_eq!(generations(&d).unwrap(), [3, 4, 5, 6, 7]);
         assert!(d.join("not-a-number").exists() && d.join("000099").exists(), "関係ないものは、触らない");
+    }
+
+    // ── MCR のレビュー「テストの抜け ③」「例外処理 ③」への対応 ─────────────────────────
+
+    #[test]
+    fn an_unreadable_undo_directory_is_an_error_not_no_backups() {
+        let r = project("undo-unreadable");
+        let d = scratch("undo-unreadable");
+        let repo = r.0.to_string_lossy().into_owned();
+        run_fix(&snap(&r), &d, &LintLimits::default(), true, &protected(&r)).unwrap();
+        let base = undo_dir(&d, &repo);
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let got = undo(&d, &repo, &r.0);
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let e = got.expect_err("読めないのに、「退避なし」で成功した");
+        assert!(e.contains("退避の置き場を読めません"), "{e}");
+        assert!(undo(&d, &repo, &r.0).unwrap().is_some(), "権限を戻せば、戻せる（退避は、消えていない）");
+    }
+
+    #[test]
+    fn a_failure_after_rewriting_says_the_files_are_rewritten_and_where_the_originals_are() {
+        let r = project("stuck");
+        let d = scratch("stuck");
+        let repo = r.0.to_string_lossy().into_owned();
+        // 確定の置き場（undo/<hash>）が、ふつうのファイルで塞がれている → 書き換えのあとで、確定に失敗する
+        std::fs::create_dir_all(d.join("undo")).unwrap();
+        std::fs::write(undo_dir(&d, &repo), "x").unwrap();
+        let e = run_fix(&snap(&r), &d, &LintLimits::default(), true, &protected(&r)).expect_err("確定できないのに、成功した");
+        assert!(e.contains("書き換え済み"), "{e}");
+        assert!(e.contains(&undo_dir(&d, &repo).with_extension("new").display().to_string()), "元の内容の場所を案内する: {e}");
+        assert_eq!(read(&r, "a.js"), "let a = 9;\nlet b = 2;\n", "書き換えは、済んでいる");
+        let staged = undo_dir(&d, &repo).with_extension("new");
+        assert!(std::fs::read_dir(&staged).unwrap().flatten().any(|f| f.file_name() != "manifest.json"), "案内した場所に、元の内容がある");
+    }
+
+    #[test]
+    fn a_corrupted_backup_is_never_written_over_the_file_and_is_reported() {
+        let r = project("corrupt-blob");
+        let d = scratch("corrupt-blob");
+        let repo = r.0.to_string_lossy().into_owned();
+        run_fix(&snap(&r), &d, &LintLimits::default(), true, &protected(&r)).unwrap();
+        let base = undo_dir(&d, &repo);
+        let dir = gen_dir(&base, generations(&base).unwrap()[0]);
+        for f in std::fs::read_dir(&dir).unwrap().flatten() {
+            if f.file_name() != "manifest.json" {
+                std::fs::write(f.path(), "BROKEN").unwrap(); // 退避の中身を、壊す
+            }
+        }
+        let u = undo(&d, &repo, &r.0).unwrap().unwrap();
+        assert!(u.restored.is_empty(), "{u:?}");
+        assert!(u.conflicts.iter().any(|c| c.reason.contains("壊れて")), "{u:?}");
+        assert_eq!(read(&r, "a.js"), "let a = 9;\nlet b = 2;\n", "壊れた内容を、書き戻していない");
+        assert_eq!(generations(&base).unwrap().len(), 1, "退避の記録は、残る");
+    }
+
+    #[test]
+    fn a_restore_that_cannot_be_written_is_reported_and_kept() {
+        let r = project("restore-fails");
+        let d = scratch("restore-fails");
+        let repo = r.0.to_string_lossy().into_owned();
+        run_fix(&snap(&r), &d, &LintLimits::default(), true, &protected(&r)).unwrap();
+        let file = r.0.join("a.js");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap(); // 読めるが、書けない
+        let u = undo(&d, &repo, &r.0).unwrap().unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(u.restored.is_empty() && u.conflicts.iter().any(|c| c.reason.contains("書き戻せません")), "{u:?}");
+        assert!(u.blocked);
+        assert_eq!(generations(&undo_dir(&d, &repo)).unwrap().len(), 1, "戻せなかったので、退避は残る");
     }
 }

@@ -333,3 +333,21 @@ fn fix_undo_exits_1_when_a_file_was_edited_after_the_fix_and_leaves_it_alone() {
     assert_eq!(code, 1, "{out}");
     assert_eq!(std::fs::read_to_string(e.repo.join("a.js")).unwrap(), "let mine = 1;\n");
 }
+
+// ── MCR のレビュー「テストの抜け ③」への対応 ───────────────────────────────────────
+
+#[test]
+fn fix_exits_2_when_the_check_after_it_fails_but_says_the_files_were_rewritten_and_undo_restores() {
+    let e = Env::new("fix-post-check-fails");
+    fix_project(&e);
+    assert_eq!(e.run(&["trust", "--yes"]).0, 0);
+    // fix 自身は linters.json を読まない。そのあとの検査だけが、壊れた個人の設定で失敗する
+    std::fs::write(e.data.join("linters.json"), "{ not json").unwrap();
+    let (code, _, err) = e.run(&["fix"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("自動修正は終わりました"), "書き換え済みだと、伝える: {err}");
+    assert_eq!(std::fs::read_to_string(e.repo.join("a.js")).unwrap(), "let a = 9;\nlet b = 2;\n");
+    let (code, out, _) = e.run(&["fix", "--undo"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(std::fs::read_to_string(e.repo.join("a.js")).unwrap(), "var a = 9;\nvar b = 2;\n");
+}
