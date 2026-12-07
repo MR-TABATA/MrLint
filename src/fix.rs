@@ -4,7 +4,7 @@
 //! - Ruff は、安全な修正だけ（`--unsafe-fixes` は付けない）。
 //! - **許可の対象の設定ファイルは、書き換えない**（設定はコードとして実行されるので、直すと許可の前提が変わる）。
 //! - `--fix` は、ファイル全体を直す。あなたが変更していない行も書き換わりうるので、**書き換える前に、元の内容を退避**し、
-//!   変更していない行にかかった書き換えは、数えて報告する。`undo` で戻せる（最後の 1 回分だけ）。
+//!   変更していない行にかかった書き換えは、数えて報告する。`undo` で戻せる（直近 `MAX_UNDO` 回分を積み、新しい順に戻る）。
 //! - 戻すときは、fix のあとに自分で編集したファイルは、上書きしない（理由つきで、残す）。
 
 use crate::diff::Snapshot;
@@ -63,6 +63,36 @@ struct Entry {
 
 fn hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+/// 戻せる fix の回数（これを超えた古い退避は、消す）。
+pub const MAX_UNDO: usize = 5;
+
+/// 退避の回ごとの置き場（`<リポジトリの置き場>/000001`, `000002`, ...。番号が大きいほど新しい）。
+fn gen_dir(dir: &Path, n: u32) -> PathBuf {
+    dir.join(format!("{n:06}"))
+}
+
+/// 退避の回の番号（古い順）。記録（`manifest.json`）のあるものだけ。
+fn generations(dir: &Path) -> Vec<u32> {
+    let mut v: Vec<u32> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()).filter(|n| gen_dir(dir, *n).join("manifest.json").is_file()))
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+/// 古い回を消して、`keep` 回分にする。消した回数を返す。
+fn prune(dir: &Path, keep: usize) -> usize {
+    let gens = generations(dir);
+    let drop = gens.len().saturating_sub(keep);
+    for n in gens.iter().take(drop) {
+        let _ = std::fs::remove_dir_all(gen_dir(dir, *n));
+    }
+    drop
 }
 
 /// リポジトリごとの、退避の置き場。
@@ -245,12 +275,14 @@ pub fn run_fix(snap: &Snapshot, data: &Path, limits: &LintLimits, trusted: bool,
     // 以降のエラーは、書き換えが済んでいることと、退避の場所を、メッセージに含める
     let stuck = |what: String| format!("{what}。ファイルは書き換え済みです。元の内容は {} にあります", staging.display());
     std::fs::write(staging.join("manifest.json"), serde_json::to_string_pretty(&manifest).map_err(|e| stuck(e.to_string()))?).map_err(|e| stuck(format!("退避の記録を書けません: {e}")))?;
-    if dir.exists() {
-        rep.notes.push("前回の fix の退避は、今回ので置き換えました（戻せるのは、最後の 1 回分だけです）".into());
-        std::fs::remove_dir_all(&dir).map_err(|e| stuck(format!("前回の退避を消せません: {e}")))?;
-    }
-    std::fs::rename(&staging, &dir).map_err(|e| stuck(format!("退避を確定できません: {e}")))?;
+    std::fs::create_dir_all(&dir).map_err(|e| stuck(format!("退避の置き場を作れません: {e}")))?;
+    let next = generations(&dir).last().copied().unwrap_or(0) + 1;
+    std::fs::rename(&staging, gen_dir(&dir, next)).map_err(|e| stuck(format!("退避を確定できません: {e}")))?;
     rep.undo_saved = true;
+    let dropped = prune(&dir, MAX_UNDO);
+    if dropped > 0 {
+        rep.notes.push(format!("古い fix の退避を {dropped} 回分消しました（戻せるのは、直近 {MAX_UNDO} 回分です）"));
+    }
     Ok(rep)
 }
 
@@ -264,21 +296,22 @@ pub struct Conflict {
 pub struct UndoReport {
     pub restored: Vec<String>,
     pub conflicts: Vec<Conflict>,
+    /// このあとも戻せる、さらに前の fix の回数。
+    pub older: usize,
 }
 
-/// 最後の fix を、元に戻す。退避が無ければ `None`。fix のあとに編集したファイルは、上書きせず、`conflicts` に理由を残す。
+/// 最後の fix を、元に戻す（繰り返すと、さらに前の fix を、新しい順に戻す）。退避が無ければ `None`。fix のあとに編集したファイルは、上書きせず、`conflicts` に理由を残す。
 pub fn undo(data: &Path, repo: &str, root: &Path) -> Result<Option<UndoReport>, String> {
-    let dir = undo_dir(data, repo);
-    let text = match std::fs::read_to_string(dir.join("manifest.json")) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("退避の記録を読めません（{}）: {e}", dir.display())),
-    };
+    let base = undo_dir(data, repo);
+    let gens = generations(&base);
+    let Some(latest) = gens.last().copied() else { return Ok(None) };
+    let dir = gen_dir(&base, latest);
+    let text = std::fs::read_to_string(dir.join("manifest.json")).map_err(|e| format!("退避の記録を読めません（{}）: {e}", dir.display()))?;
     let mut m: Manifest = serde_json::from_str(&text).map_err(|e| format!("退避の記録が正しくありません（{}）: {e}", dir.display()))?;
     if m.repo != repo {
         return Err("退避の記録が、別のリポジトリのものです".into());
     }
-    let mut rep = UndoReport::default();
+    let mut rep = UndoReport { older: gens.len() - 1, ..Default::default() };
     let mut left: Vec<Entry> = Vec::new();
     for e in m.files {
         let rel = Path::new(&e.path);
@@ -306,6 +339,9 @@ pub fn undo(data: &Path, repo: &str, root: &Path) -> Result<Option<UndoReport>, 
     }
     if left.is_empty() {
         let _ = std::fs::remove_dir_all(&dir);
+        if gens.len() == 1 {
+            let _ = std::fs::remove_dir(&base); // 退避が、もう無い
+        }
     } else {
         m.files = left; // 戻せなかったものだけ、残す
         std::fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?).map_err(|e| format!("退避の記録を更新できません: {e}"))?;
@@ -432,7 +468,8 @@ mod tests {
         let r = project("tamper");
         let d = scratch("tamper");
         run_fix(&snap(&r), &d, &LintLimits::default(), true, &protected(&r)).unwrap();
-        let dir = undo_dir(&d, &r.0.to_string_lossy());
+        let base = undo_dir(&d, &r.0.to_string_lossy());
+        let dir = gen_dir(&base, generations(&base).last().copied().unwrap());
         let m = std::fs::read_to_string(dir.join("manifest.json")).unwrap().replace("\"a.js\"", "\"../evil.js\"");
         std::fs::write(dir.join("manifest.json"), m).unwrap();
         let e = undo(&d, &r.0.to_string_lossy(), &r.0).unwrap_err();
@@ -561,5 +598,85 @@ mod tests {
         assert_eq!(ok_codes(Tool::Eslint), [0, 1]);
         assert_eq!(ok_codes(Tool::Ruff), [0, 1]);
         assert_eq!(ok_codes(Tool::Swiftlint), [0, 2], "SwiftLint の終了コードの意味は、公式文書では未確認");
+    }
+
+    // ── 何回分かの積み（新しい順に戻る）─────────────────────────────────────────────
+
+    /// 偽の ESLint。渡されたファイルに、sed の式を適用する。
+    fn fake_eslint_expr(r: &Repo, expr: &str) {
+        let p = r.0.join("node_modules/.bin/eslint");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let body = format!("seen=0\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--\" ]; then seen=1; continue; fi\n  if [ $seen = 1 ]; then sed '{expr}' \"$a\" > \"$a.tmp\" && cat \"$a.tmp\" > \"$a\" && rm \"$a.tmp\"; fi\ndone\nexit 0");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn several_fixes_are_undone_newest_first_and_each_undo_says_how_many_are_left() {
+        let r = project("stack");
+        let d = scratch("stack");
+        let repo = r.0.to_string_lossy().into_owned();
+        run_fix(&snap(&r), &d, &LintLimits::default(), true, &protected(&r)).unwrap(); // var -> let
+        fake_eslint_expr(&r, "s/let /const /");
+        run_fix(&snap(&r), &d, &LintLimits::default(), true, &protected(&r)).unwrap(); // let -> const
+        assert_eq!(read(&r, "a.js"), "const a = 9;\nconst b = 2;\n");
+        let u = undo(&d, &repo, &r.0).unwrap().unwrap();
+        assert_eq!((u.restored.as_slice(), u.older), (&["a.js".to_string()][..], 1));
+        assert_eq!(read(&r, "a.js"), "let a = 9;\nlet b = 2;\n", "新しい fix から、戻る");
+        let u = undo(&d, &repo, &r.0).unwrap().unwrap();
+        assert_eq!(u.older, 0);
+        assert_eq!(read(&r, "a.js"), "var a = 9;\nvar b = 2;\n");
+        assert!(undo(&d, &repo, &r.0).unwrap().is_none());
+        assert!(!undo_dir(&d, &repo).exists(), "退避が無くなったら、置き場も消える");
+    }
+
+    #[test]
+    fn an_edit_after_the_newest_fix_blocks_it_and_keeps_the_older_ones_for_later() {
+        let r = project("stack-conflict");
+        let d = scratch("stack-conflict");
+        let repo = r.0.to_string_lossy().into_owned();
+        run_fix(&snap(&r), &d, &LintLimits::default(), true, &protected(&r)).unwrap();
+        fake_eslint_expr(&r, "s/let /const /");
+        run_fix(&snap(&r), &d, &LintLimits::default(), true, &protected(&r)).unwrap();
+        r.write("a.js", "const mine = 1;\n"); // 最新の fix のあとに、編集
+        let u = undo(&d, &repo, &r.0).unwrap().unwrap();
+        assert_eq!((u.restored.len(), u.conflicts.len(), u.older), (0, 1, 1), "{u:?}");
+        assert_eq!(read(&r, "a.js"), "const mine = 1;\n", "上書きしていない");
+        assert_eq!(generations(&undo_dir(&d, &repo)).len(), 2, "どの回も、消えていない");
+    }
+
+    #[test]
+    fn only_the_newest_max_undo_fixes_are_kept_and_dropping_is_announced() {
+        let r = project("retain");
+        let d = scratch("retain");
+        let repo = r.0.to_string_lossy().into_owned();
+        r.write("a.js", "aa\n");
+        let mut last = FixReport::default();
+        for i in 0..(MAX_UNDO + 2) {
+            fake_eslint_expr(&r, if i % 2 == 0 { "s/aa/bb/" } else { "s/bb/aa/" }); // 毎回、内容が変わる
+            last = run_fix(&snap(&r), &d, &LintLimits::default(), true, &protected(&r)).unwrap();
+            assert!(last.undo_saved, "{i}: {:?}", last.notes);
+        }
+        assert_eq!(generations(&undo_dir(&d, &repo)).len(), MAX_UNDO);
+        assert!(last.notes.iter().any(|n| n.contains("古い fix の退避")), "{:?}", last.notes);
+        let mut n = 0;
+        while undo(&d, &repo, &r.0).unwrap().is_some() {
+            n += 1;
+        }
+        assert_eq!(n, MAX_UNDO, "戻せるのは、直近の分だけ");
+    }
+
+    #[test]
+    fn prune_removes_the_oldest_generations_and_ignores_unrelated_entries() {
+        let d = scratch("prune");
+        for n in 1..=7u32 {
+            std::fs::create_dir_all(gen_dir(&d, n)).unwrap();
+            std::fs::write(gen_dir(&d, n).join("manifest.json"), "{}").unwrap();
+        }
+        std::fs::create_dir_all(d.join("not-a-number")).unwrap();
+        std::fs::create_dir_all(d.join("000099")).unwrap(); // 記録の無い回は、数えない
+        assert_eq!(prune(&d, 5), 2);
+        assert_eq!(generations(&d), [3, 4, 5, 6, 7]);
+        assert!(d.join("not-a-number").exists() && d.join("000099").exists(), "関係ないものは、触らない");
     }
 }

@@ -33,11 +33,11 @@ enum Cmd {
         json: bool,
     },
     /// linter 自身の自動修正（`--fix`）を、変更したファイルに適用する（ESLint・Ruff・SwiftLint。LLM は使わない）。
-    /// 書き換える前に、元の内容を退避する。`--undo` で、最後の 1 回分を戻せる
+    /// 書き換える前に、元の内容を退避する。`--undo` で、直近 5 回分を、新しい順に戻せる
     Fix {
         #[arg(short = 'C', long, default_value = ".")]
         repo: PathBuf,
-        /// 最後の fix を元に戻す（fix のあとに自分で編集したファイルは、上書きしない）
+        /// 最後の fix を元に戻す。繰り返すと、さらに前の fix を、新しい順に戻す（直近 5 回分。fix のあとに自分で編集したファイルは、上書きしない）
         #[arg(long)]
         undo: bool,
         #[arg(long)]
@@ -300,6 +300,9 @@ fn fix_cmd(repo: PathBuf, undo: bool, json: bool) -> ExitCode {
                     }
                     for c in &u.conflicts {
                         println!("戻していません: {}（{}）", c.file, c.reason);
+                    }
+                    if u.older > 0 {
+                        println!("さらに前の fix が {} 回分、戻せます（もう一度 mrlint fix --undo）", u.older);
                     }
                 }
                 // 戻せなかったファイルがあれば 1（0 = すべて戻した）
