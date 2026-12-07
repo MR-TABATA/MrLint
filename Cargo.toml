@@ -1,0 +1,27 @@
+[package]
+name = "mrlint"
+version = "0.1.0"
+edition = "2021"
+description = "Run linters on your uncommitted changes and report only the lines you changed"
+license = "MIT"
+
+[lib]
+name = "mrlint"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mrlint"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+sha2 = "0.10"
+clap = { version = "4", features = ["derive"] }
+
+# 新しいリンカ（ld-27106・macOS 27.2）と Rust 1.89 の組み合わせで、release のマクロ部品（proc-macro の dylib）が壊れて、
+# リリースのビルドが止まる（`mis-aligned LINKEDIT string pool`）。ビルド用の部品（build script・proc-macro）だけ、strip しない。
+# 最終的な配布物には影響しない。Rust を更新して直るなら、この 2 行は外してよい。
+[profile.release.build-override]
+strip = "none"
