@@ -23,7 +23,23 @@
 ## 動作環境
 
 - macOS（開発と確認は macOS）。`git` が必要です。
-- ソースからビルドします（`cargo build`）。**開発ビルドで確認しています。release ビルドは、まだ確認していません。**
+- ビルドには Rust が要ります。開発ビルド・release ビルドとも、手元で動くことを確認しています（Linux は未確認）。
+
+## インストール
+
+**まだ公開していません**（リポジトリも、タグもありません）。公開後は、次の形にする予定です。
+
+```
+brew install mr-tabata/tap/mrlint     # Homebrew（ソースからビルドします。Rust は brew が入れます）
+cargo install --git https://github.com/MR-TABATA/MrLint   # Rust が入っている人向け
+```
+
+formula の下書きは `packaging/mrlint.rb` にあります（`brew install` は、まだ通していません）。公開前に、手元で試すには、次のようにします。
+
+```
+cargo build --release
+./target/release/mrlint --help
+```
 
 ## 使い方
 
